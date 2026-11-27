@@ -1,0 +1,529 @@
+' !!!! this script requires version 1.1 of setIP.vbe! (1.0 is old without second LAN, 1.2. is new for Win8) !!!!!
+' version 8.0 SB script searches for presence of data drive before executing, if data drive is not present the script will not start!
+' version 7.1 SB added displayParameters to startup.ini for DC.exe
+' version 7.0 BV 2014-02-11
+'		' cleanup of code and common version
+' version 5.1 BR 2013-10-15 set IP on both network cards if required. LAN2_IP, LAN2_netmask and LAN2_GW read from inifile
+
+' version 5.0 BR 2013-10-15 Removed IP ping test. Redesigned setting ARP addresses. Script is to be used for OPSA (new G5 AEWIN master CFast) with the new admin2 password.
+' version 3.2 BV 2013-09-13 Added upgrade mode 2
+' version 3.1 BR 2013-09-12 Added DC for Monitor position
+' version 3.0 BR 2013-07-16 DHCP instead of disabling network card
+' version 2.6 BV 2011-09-08 additional checks that the log folder exists
+' version 2.5 BV 2011-08-03 test with ping and disable/enable network card if errors
+' version 2.4 BV 2011-07-18 delay is taken from ini file
+' version 2.3 BR 2010-12-17 delay before setting ARP
+' version 2.2 BR 2010-12-14 added static MACs for CENTER
+' version 2.1 BR 2010-03-22 modified network card name for QX-10 platform name=""Local Area Connection""
+' version 2.0 BR 2010-01-26 modified network card name for WADE-8170 platform name=""Local Area Connection L""
+' version 1.6 BR additional delay for COMx to initialize
+' version 1.5 BR 2008-07-01 Upgrade exits after 5 min if no USB key present
+' version 1.4 BV 2008-03-06 Italian version displays nothing if center is not to be started
+' version 1.3 SB 2008-03-05 Italian version starts Center.exe if PlaystationID=1
+' version 1.2 BR 2008-02-13 network stays disabled if ID=0
+' version 1.1 BR 2008-01-19 network card is disabled until correct IP is set
+' version 1.0 created by BV
+
+' parameters
+inifile = "D:\Data\Startup.ini"		' the inifile to read playstationID from. 
+						' It should have section [machine] and parameter playstationID in range 1 to 230
+paraminifile = "D:\Data\param.ini"		' the inifile to read playstationID from. 
+
+StartCenter = 0					' if Center program should start (Italy)
+CenterFileToRun = "C:\Programs\Center.exe"      ' Center program with full path
+
+fileToRun = "C:\Programs\MultiGameGUI.exe"	' game GUI with full path and without params
+fileToRunParams= "1 1"				' game second and third params - USB enumeration port and screen number
+						' first param is playstationID which is read from ini file
+
+sleepAfterIPset	= 1000      			' sleep in msec after successfull IP change and before running the GUI
+
+debugOutputScreen = true			' should any output be written to console window?
+debugOutputFile = true				' should any output be written to log file?
+outputFile = "D:\StartupLogs\startupLog.txt"	' full path to the log file
+
+displayChanger="dc.exe" ' path to DisplayChanger program
+' **********************************************************************************
+'
+'        do not change anything below this line!
+'
+' **********************************************************************************
+
+' **********************************************************************************
+'        Startup Logs
+
+
+Set WshShell = wscript.CreateObject("WScript.Shell")
+Set FS = CreateObject("Scripting.FileSystemObject")
+
+' Check to see if data drive (D:) is present
+Count=0
+wscript.echo "Checking for presence of data drive (D:) "
+
+While Not FS.DriveExists("d")
+  wscript.echo "."
+  wscript.Sleep(1000)
+  Count=Count + 1
+  If Count Mod 60 = 0 Then
+	wscript.echo "Data drive was not found after "& Count \ 60 &" minutes!"
+  End If
+Wend			
+
+If debugOutputFile Then
+  on error resume next
+  Set outputFileHandle = FS.OpenTextFile(outputFile, 8, true, 0)		
+  ' open params: 8 - ForAppending, 2 - ForWriting, 1 - for reading
+
+  ' folder does not exist or some other error happened (permissions)
+  if err.number>0 then
+  	wscript.echo "Error "&err.number&" while opening file """&outputFile&""". "&err.description&"."
+  	if err.number = 76 then
+		  debugOutputFolder=FS.GetParentFolderName(outputFile)
+  		MsgBox "Missing or unavailable "&debugOutputFolder&" folder. "&vbCrLf&vbCrLf&"The system will try to fix this after you click OK button.", vbCritical or vbOKOnly, "Error."
+  		FS.createFolder(debugOutputFolder)
+  		err.clear
+    	Set outputFileHandle = FS.OpenTextFile(outputFile, 8, true, 0)
+    	if err.number>0 then
+    		debugOutputFile = false
+  			MsgBox "Missing or unavailable "&debugOutputFolder&" folder. "&err.description&vbCrLf&vbCrLf&"Contact service with this error message.", vbCritical or vbOKOnly, "Error."
+    	end if
+    else
+    		debugOutputFile = false
+  			MsgBox "Error opening "&outputFile&" file. "&err.description&vbCrLf&vbCrLf&"Contact service with this error message.", vbCritical or vbOKOnly, "Error."
+  	end if
+  end if
+  on error goto 0
+  
+End If
+
+
+DebugOutput vbCrLf, 0
+
+DebugOutput "Starting startup script at " & Now, 0
+
+
+If Not FS.FileExists(inifile) Then
+	DebugOutput "Ini file "& inifile & " does not exist!", 0
+	playstationID = 0
+	machineUpgrade = 0
+	LAN2_IP = ""
+	LAN2_netmask = ""
+	LAN2_GW = "" 
+Else
+  machineUpgrade= GetUpgrade(inifile)				' wheather we are in upgrade mode or not (2, 1 or 0)
+  playstationID = GetPlaystationID(inifile)			' get the playstation ID which is in range 1 to 230, 0 is playstation unset
+  LAN2_IP = GetLAN2_IP(inifile)
+  LAN2_netmask = GetLAN2_netmask(inifile)
+  LAN2_GW = GetLAN2_GW(inifile)
+End If
+
+changeDisplay
+' ***********************************************************************************
+Function changeDisplay()
+	displayParameters =  GetINIString("machine", "displayParameters", "", inifile)
+	If Not displayParameters="" Then
+		DebugOutput "Changing display parameters", 0
+		wscript.sleep 2000
+		DebugOutput "Running "& displayChanger & " "& displayParameters, 0
+		WshShell.Run displayChanger & " " & displayParameters, 1, false    	' run the Display Changer program
+		wscript.sleep 2000	
+	Else
+		DebugOutput "Display parameters are not set.", 0
+	End If
+End Function
+
+If machineUpgrade <> 0 Then					' we are in upgrade mode
+
+' **********************************************************************************
+'        Upgrade
+
+  DebugOutput "Upgrade mode starting", 0
+  If machineUpgrade = 1 Then					' upgrade from USB
+    Count=0
+    DebugOutput "Insert the upgrade USB key! Checking the key presence...", 0
+  
+    While Not FS.DriveExists("e") and Count < 600 
+      DebugOutput ".",0
+      wscript.Sleep(1000)
+      Count=Count + 1
+      If Count Mod 60 = 0 Then
+        DebugOutput "No USB key found after "& Count \ 60 &" minutes!", 0
+      End If
+    Wend
+	
+    If Count = 600  Then 
+       DebugOutput "USB key not found.", 0
+    Else 
+       DebugOutput "USB key found.", 0
+    End If
+ 
+    wscript.sleep 2000	
+
+    installer = "e:\installer.exe"
+    instalerParams = ""
+    installerMissingErrorMsg = "Put the correct USB key into the machine. File "& installer &" does not exist!  Rebooting the machine after 15 seconds."
+
+  elseif machineUpgrade=2 Then					' upgrade from D - distributed setup files
+
+    installer = "d:\data\upgrade\installer.exe"
+    instalerParams = " /delete"
+    installerMissingErrorMsg = "File "& installer &" does not exist!  Rebooting the machine after 15 seconds."
+
+  end if
+    
+  deleteValue "machine", "upgrade", inifile
+
+  If FS.FileExists(installer) Then
+    DebugOutput "Running "& installer, 0
+    WshShell.Run installer & " " & installerParams, 1, false    ' run the installer
+    wscript.sleep 2000	
+  Else
+    DebugOutput installerMissingErrorMsg, 10000																		
+										' Sleep for 10 seconds - for operator to see the error message
+    WshShell.Run "c:\WINDOWS\system32\shutdown.exe /r /f /t 5", 1, false    	' reboot the machine
+  End If
+
+	
+Else																											' we are not in upgrade mode - normal boot
+  
+' **********************************************************************************
+'        Normal startup - setup IP
+' **********************************************************************************
+
+
+  LAN_IP = "192.168.1." & (20 + playstationID)				' IP address for playstation is 20 + playstationID 
+  LAN_netmask = "255.255.255.0"
+  LAN_GW = "192.168.1.254"
+  
+  delay = GetEnableDelay(paraminifile)*playstationID
+	DebugOutput "Waiting For  " & delay & " msec", 0
+  wscript.Sleep delay								' before enabling network card wait, default is 0 seconds * stationID
+  
+  If playstationID > 0 And playstationID<=230 Then				' if playstationID<0 that is an error - do not set IP address, leave DHCP
+    
+    DebugOutput "Setting machine IP to " & LAN_IP &", netmask " & LAN_netmask & ", GW "& LAN_GW & " ...", 0
+        Set netshProcess = WshShell.exec("cscript c:\startup\setIP.vbe LAN " & LAN_IP &" "&LAN_netmask &" "& LAN_GW)	' set the interface ip address on Win7e - requires elevation
+    
+    While netshProcess.Status = 0 						' wait while setting IP is running
+  	  DebugOutput ".", 0
+      wscript.sleep 1000
+    Wend
+  
+    If LAN2_IP <> "" Then
+	DebugOutput "Setting machine *second* IP to " & LAN2_IP &", netmask " & LAN2_netmask & ", GW: "& LAN2_GW & " ...", 0
+	Set netshProcess = WshShell.exec("cscript c:\startup\setIP.vbe LAN2 " & LAN2_IP &" "& LAN2_netmask &" "& LAN2_GW)	' set the interface ip address on Win7e - requires elevation
+	While netshProcess.Status = 0 						' wait while setting IP is running
+		DebugOutput ".", 0
+		wscript.sleep 1000
+	Wend
+    End If
+    
+  
+  
+    DebugOutput "Done setting IP.", 0
+    
+
+      
+    While netshProcess.Status = 0 						' wait while setting IP is running
+  	  DebugOutput ".", 0
+      wscript.sleep 1000
+    Wend
+	
+	' ADDED FOR ARP BY BR
+
+' **********************************************************************************
+'        Setup ARP addresses of Centers
+
+  SetArpAddresses   
+
+  Else
+    DebugOutput "Skipping IP setting... Network will not work!", 10000																	
+    										' Sleep for 10 seconds - for operator to see the error message
+  End If
+  
+
+' **********************************************************************************
+'        Start Center if needed
+  
+If (StartCenter = 1 ) and (playstationID = 1) then 
+
+IF  FS.FileExists(CenterFileToRun) Then
+    DebugOutput "Starting Center.", 0
+    WshShell.Run CenterFileToRun, 1, false  ' run Center
+    wscript.Sleep 2000
+  Else
+    DebugOutput "Center File "& CenterFileToRun &" does not exist! ", 10000																		
+      											' Sleep for 10 seconds - for operator to see the error message
+  End If
+End If	
+  
+  If FS.FileExists(fileToRun) Then
+    DebugOutput "Running "& fileToRun & " " & playstationID & " "& fileToRunParams, 0
+    WshShell.Run fileToRun & " " & playstationID & " "& fileToRunParams , 1, false    	' run the GUI with playstationID as first param 
+    																																									' and other params following (fileToRunParams)
+    wscript.sleep 2000	
+  Else
+    DebugOutput "File "& fileToRun &" does not exist! ", 10000																		
+    											' Sleep for 10 seconds - for operator to see the error message
+  End If
+  
+  
+  
+  If debugOutputFile Then
+  	outputFileHandle.close
+  End If
+End If																									' if machineUpgrade=1
+
+
+' ***********************************************************************************
+' END OF SCRIPT NORMAL EXECUTION
+' ***********************************************************************************
+
+Function DebugOutput(message, screenSleepTime)
+  If debugOutputFile Then
+  	outputFileHandle.write message & vbCrLf
+  End If
+
+  If debugOutputScreen Then
+    wscript.echo message
+	  wscript.sleep screenSleepTime							' Sleep for some time - for operator to see the error message
+  End If
+End Function
+
+' ***********************************************************************************
+
+Function GetLAN2_IP(inifile)
+  GetLAN2_IP = GetINIString("machine", "LAN2_IP", "", inifile)
+End Function
+
+Function GetLAN2_netmask(inifile)
+  GetLAN2_netmask = GetINIString("machine", "LAN2_netmask", "", inifile)
+End Function
+
+Function GetLAN2_GW(inifile)
+  GetLAN2_GW = GetINIString("machine", "LAN2_GW", "", inifile)
+End Function
+
+' ***********************************************************************************
+Function GetPlaystationID(inifile)
+
+  playstationID = GetINIString("machine", "playstationID", "0", inifile)
+  
+  If Not IsNumeric(playstationID) Then							' check that playstationID is numeric
+  	DebugOutput "Error. Playstation ID " & playstationID & " defined in "& inifile & " is not numeric!", 0
+  	playstationID=0
+  Else
+  	playstationID=CInt(playstationID)
+  End If
+  
+  If playstationID<1 Or playstationID>230 Then						' playstationID should be in range 1 to 230
+  	DebugOutput "Error. Playstation ID "& playstationID & " is out of range! Values 1 to 230 are allowed.", 0
+  	playstationID=0
+  End If
+  
+  GetPlaystationID = playstationID
+End Function
+  
+  
+' *********************************************************************************
+Function GetUpgrade(inifile)
+
+  upgrade = GetINIString("machine", "Upgrade", "0", inifile)
+  
+  If Not IsNumeric(upgrade) Then							' check that upgrade is numeric
+  	DebugOutput "Error. Upgrade " & upgrade & " defined in "& inifile & " is not numeric!", 0
+  	upgrade=0
+  Else
+  	upgrade=CInt(upgrade)
+  End If
+  
+  If upgrade<0 Or upgrade>2 Then							' upgrade should be 0, 1 or 2
+  	DebugOutput "Error. Upgrade "& upgrade & " is out of range! Values 0 to 2 are allowed.", 0
+  	upgrade=0
+  End If
+  
+  GetUpgrade = upgrade
+End Function
+
+' *********************************************************************************
+
+Function GetCenterMAC(i,inifile)
+
+  CenterMAC = GetINIString("machine", "MAC"&i, "", inifile)
+    
+  GetCenterMAC = CenterMAC
+End Function
+
+' ***********************************************************************************
+Function GetIPDelay(inifile)
+
+  delay = GetINIString("machine", "IPDelay", "1000", inifile)
+  
+  If Not IsNumeric(delay) Then								' check that playstationID is numeric
+  	DebugOutput "Error. IPDelay defined in "& inifile & " is not numeric!", 0
+  	delay=1000
+  Else
+  	delay=CInt(delay)
+  End If
+  
+  
+  GetIPDelay = delay
+End Function
+  
+' ***********************************************************************************
+Function GetEnableDelay(inifile)
+
+  delay = GetINIString("machine", "EnableDelay", "0", inifile)
+  
+  If Not IsNumeric(delay) Then													
+  	DebugOutput "Error. EnableDelay defined in "& inifile & " is not numeric!", 0
+  	delay=0
+  Else
+  	delay=CInt(delay)
+  End If
+  
+  GetEnableDelay = delay
+End Function
+  
+
+' *********************************************************************************
+Function GetARPDelay(inifile)
+
+  delay = GetINIString("machine", "ARPDelay", "10000", inifile)
+  
+  If Not IsNumeric(delay) Then													
+  	DebugOutput "Error. ARPDelay defined in "& inifile & " is not numeric!", 0
+  	delay=10000
+  Else
+  	delay=CInt(delay)
+  End If
+  
+  
+  GetARPDelay = delay
+End Function
+  
+
+
+' *********************************************************************************
+Function GetINIString(Section, KeyName, Default, FileName)
+  Dim INIContents, PosSection, PosEndSection, sContents, Value, Found
+  
+  If not FS.FileExists(FileName) then
+  	GetINIString=Default
+  	Exit Function
+  end if
+  
+  'Get contents of the INI file As a string
+  INIContents = FS.OpenTextFile(FileName).ReadAll
+
+  'Find section
+  PosSection = InStr(1, INIContents, "[" & Section & "]", vbTextCompare)
+  If PosSection>0 Then
+    'Section exists. Find end of section
+    PosEndSection = InStr(PosSection, INIContents, vbCrLf & "[")
+    '?Is this last section?
+    If PosEndSection = 0 Then PosEndSection = Len(INIContents)+1
+    
+    'Separate section contents
+    sContents = Mid(INIContents, PosSection, PosEndSection - PosSection)
+
+    If InStr(1, sContents, vbCrLf & KeyName & "=", vbTextCompare)>0 Then
+      Found = True
+      'Separate value of a key.
+      Value = SeparateField(sContents, vbCrLf & KeyName & "=", vbCrLf)
+    End If
+  End If
+  If isempty(Found) Then Value = Default
+  GetINIString = Value
+End Function
+
+
+' ******************************************************************************
+' deletes a value from the INI file
+
+Sub deleteValue(Section, keyname, fileName)
+	Dim INIContents, PosSection, PosEndSection
+
+  If not FS.FileExists(FileName) then
+  	Exit Sub
+  end if
+   
+  'Get contents of the INI file As a string
+  INIContents = FS.OpenTextFile(FileName).ReadAll
+
+
+  'Find section
+  PosSection = InStr(1, INIContents, "[" & Section & "]", vbTextCompare)
+  If PosSection>0 Then
+    'Section exists. Find end of section
+    PosEndSection = InStr(PosSection, INIContents, vbCrLf & "[")
+    '?Is this last section?
+    If PosEndSection = 0 Then PosEndSection = Len(INIContents)+1
+    
+    'Separate section contents
+    Dim OldsContents, NewsContents, Line
+    Dim sKeyName, Found
+    OldsContents = Mid(INIContents, PosSection, PosEndSection - PosSection)
+    OldsContents = split(OldsContents, vbCrLf)
+
+    'Temp variable To find a Key
+    sKeyName = LCase(KeyName & "=")
+
+    'Enumerate section lines
+    For Each Line In OldsContents
+      If LCase(Left(Line, Len(sKeyName))) = sKeyName Then
+        Line = ""
+      Else
+        NewsContents = NewsContents & Line & vbCrLf
+      End If
+    Next
+
+    'Combine pre-section, new section And post-section data.
+    INIContents = Left(INIContents, PosSection-1) & _
+      NewsContents & Mid(INIContents, PosEndSection)
+    
+   Dim OutStream: Set OutStream = FS.OpenTextFile(FileName, 2, True)
+   OutStream.Write INIContents
+  End If
+End Sub
+
+
+' ******************************************************************************
+'Separates one field between sStart And sEnd
+Function SeparateField(ByVal sFrom, ByVal sStart, ByVal sEnd)
+  Dim PosB: PosB = InStr(1, sFrom, sStart, 1)
+  If PosB > 0 Then
+    PosB = PosB + Len(sStart)
+    Dim PosE: PosE = InStr(PosB, sFrom, sEnd, 1)
+    If PosE = 0 Then PosE = InStr(PosB, sFrom, vbCrLf, 1)
+    If PosE = 0 Then PosE = Len(sFrom) + 1
+    SeparateField = Mid(sFrom, PosB, PosE - PosB)
+  End If
+End Function
+
+
+
+' ******************************************************************************
+' SetArpAddresses
+
+Function SetArpAddresses
+	DebugOutput "Setting ARP tables.", 0
+
+  delay = GetARPDelay(paraminifile)
+	DebugOutput "Waiting For  " & delay & " msec", 0
+  wscript.Sleep delay									' before setting ARP tables wait, default is 10 seconds
+
+	For i = 1 to 20 
+		CenterMAC = GetCenterMAC(i,paraminifile)	' get the Center MAC
+		If CenterMAC <> "" Then
+			DebugOutput "ARP -s 192.168.1." & i &" "& CenterMAC, 0
+			Set netshProcess = WshShell.exec("cscript c:\startup\setARP.vbe " & i & " " & CenterMAC)  	'Add persistent MAC to ARP cache 
+		
+		End If 	
+	Next 
+	
+	
+    delay = GetIPDelay(paraminifile)
+	  DebugOutput "Waiting For  " & delay & " msec", 0
+    wscript.Sleep delay									' before running the GUI sleep for additional delay read from ini, default is 30 seconds
+End Function
