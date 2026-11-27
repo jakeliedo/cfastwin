@@ -1,0 +1,13 @@
+[Platform]
+
+Name =      AEWIN MB-8390
+Dev  =      Win7e Standard SP1
+Image =     2013-07-11-AEWIN-8390-FINAL.xml
+Created =   2013-08-22
+
+[Version]
+
+Name =      OPSA 4Gb CFA
+Version =   V19.24
+CFDescription = OPSA 4GB CFA
+Created =   03/08/2016

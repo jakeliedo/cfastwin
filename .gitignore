@@ -1,0 +1,23 @@
+# Binary / large files - không commit vào repo
+*.exe
+*.dll
+*.sys
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.zip
+*.iso
+*.img
+
+# Windows OS files
+Windows/
+winsxs/
+System32/
+
+# Log files
+*.log
+StartupLogs/
+
+# Local config override
+*.local.ini
